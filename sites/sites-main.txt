@@ -1,0 +1,6 @@
+# XC3 3.0.0 (Switch 2 Edition) main: sitios de enganche usados por src/xc3_boot.cpp / sondas.
+entryhook 7100f71320   # cola de mensajes de tutoriales: procesa entradas (tipos 1, 2, 4, 5, 8)
+entryhook 7100f71900   # tipo 1
+entryhook 7100f71a00   # tipo 2: crea el objeto en +0x100
+entryhook 7100f71b60   # tipo 8: usa el objeto de +0x100 (nulo -> cuelgue)
+entryhook 7100fa36e0   # spinlock del juego: espera que cede el procesador (xc3_fixes.cpp)

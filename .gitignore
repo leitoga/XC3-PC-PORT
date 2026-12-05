@@ -1,0 +1,50 @@
+# Copyrighted game dump, user saves, and generated caches (NEVER commit)
+dump/
+run/save/
+run/shader_cache/
+run/missing/
+run/ngx_cache/
+run/work/
+run/pipeline_cache.bin
+run/pipeline_keys.bin
+run/shader_order.txt
+run/eos_unhandled.txt
+run/shots*/
+run/texdump*/
+
+# Build outputs, lifted game C++ code, cross-compile SDKs, and release packages
+build/
+dist/
+third_party/
+.venv/
+.xwin-cache/
+
+# Compiled installer binaries & cached packaging tools
+installer/build-tools/
+installer/xcx-installer
+installer/xc3-installer
+installer/XenobladeX-Installer.exe
+xcx-install.json
+xc3-install.json
+
+# Logs and temporary outputs
+*.log
+*.log.prev
+*.out
+__pycache__/
+*.py[cod]
+
+# Derived from game data
+shaders/
+run/account/
+run/save_backups/
+run/bundled_mods/
+run/mods/
+*.spv
+*.nup
+*.nsp
+*.xci
+
+# Mod output generated from the user's own game (never commit)
+mods/*/.ard/
+mods/*/romfs/
