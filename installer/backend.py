@@ -24,7 +24,7 @@ import managers as MGR
 
 IS_XC2 = False
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 GITHUB_REPO = "leitoga/XC3-PC-PORT"
 GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 

@@ -73,14 +73,19 @@ Resolved resolve(const LogOptions& opt) {
     return r;
 }
 
-// Moves an existing file to <path>.prev, replacing any older .prev.
+// Keeps the last kKeepPrevious runs: <path>.prev is the latest, then .prev2 .. .prev5 (the oldest is dropped). One generation was
+// not enough: a freeze followed by two quick relaunches (one of them a start-up crash) left nothing of the run that froze.
+constexpr int kKeepPrevious = 5;
+
+std::string previous_name(const std::string& path, int n) { return n == 1 ? path + ".prev" : path + ".prev" + std::to_string(n); }
+
 void rotate_previous(const std::string& path) {
     std::FILE* old = std::fopen(path.c_str(), "rb");
     if (!old) return;
     std::fclose(old);
-    std::string prev = path + ".prev";
-    std::remove(prev.c_str());
-    std::rename(path.c_str(), prev.c_str());
+    std::remove(previous_name(path, kKeepPrevious).c_str());
+    for (int n = kKeepPrevious - 1; n >= 1; --n) std::rename(previous_name(path, n).c_str(), previous_name(path, n + 1).c_str());
+    std::rename(path.c_str(), previous_name(path, 1).c_str());
 }
 
 // Applies resolved settings: closes the old file, resets counters, opens the new file.
