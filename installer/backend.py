@@ -24,7 +24,7 @@ import managers as MGR
 
 IS_XC2 = False
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 GITHUB_REPO = "leitoga/XC3-PC-PORT"
 GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
@@ -1217,6 +1217,50 @@ def install_shortcut_icon(fallback):
         return str(fallback)
 
 
+def refresh_shader_cache():
+    """After an AppImage update: bring the install's translated shaders up to date.
+
+    The installer copies run/shader_cache/spirv only into a new install. A newer AppImage can carry shaders translated
+    again (a translator fix); they are found by their results.tsv line, which changes with the translation, and only
+    those .spv files and lines are replaced. Unchanged lines stay byte-identical, so the runtime's preload pack (which
+    checks each shader's line) stays valid for every other shader. Returns how many shaders were updated."""
+    if os.name == "nt" or BUNDLE_ROOT.resolve() == PORT_ROOT.resolve():
+        return 0
+    src_dir = BUNDLE_ROOT / "run" / "shader_cache" / "spirv"
+    dst_dir = PORT_ROOT / "run" / "shader_cache" / "spirv"
+    src_tsv, dst_tsv = src_dir / "results.tsv", dst_dir / "results.tsv"
+    if not src_tsv.is_file() or not dst_tsv.is_file():
+        return 0
+    src_bytes, dst_bytes = src_tsv.read_bytes(), dst_tsv.read_bytes()
+    if src_bytes == dst_bytes:
+        return 0
+
+    def rows(data):
+        lines = data.decode("utf-8", errors="replace").splitlines()
+        if not lines:
+            return "", {}
+        return lines[0], {ln.split("\t", 1)[0]: ln for ln in lines[1:] if ln.strip()}
+
+    src_head, src_rows = rows(src_bytes)
+    dst_head, dst_rows = rows(dst_bytes)
+    changed = [h for h, ln in src_rows.items() if dst_rows.get(h) != ln]
+    updated = 0
+    for h in changed:
+        s = src_dir / f"{h}.spv"
+        if not s.is_file():
+            continue
+        tmp = dst_dir / f".{h}.spv.new"
+        shutil.copyfile(s, tmp)
+        os.replace(tmp, dst_dir / f"{h}.spv")
+        dst_rows[h] = src_rows[h]
+        updated += 1
+    order = list(src_rows) + [h for h in dst_rows if h not in src_rows]
+    tmp = dst_dir / ".results.tsv.new"
+    tmp.write_text((src_head or dst_head) + "\n" + "\n".join(dst_rows[h] for h in order) + "\n", encoding="utf-8")
+    os.replace(tmp, dst_tsv)
+    return updated
+
+
 def refresh_runtime_libs():
     """After an AppImage update: bring the install's prebuilt runtime libraries up to date and relink the game once.
 
@@ -1405,6 +1449,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             jugar = PORT_ROOT / "run" / "jugar.sh"
             if not jugar.exists():
                 return self._send_json({"ok": False, "error": "run/jugar.sh not found"}, 404)
+            try:
+                refresh_shader_cache()
+            except OSError as e:
+                print(f"shader cache refresh skipped: {e}", file=sys.stderr)
             ok_rt, rt_msg = refresh_runtime_libs()
             if not ok_rt:
                 return self._send_json({"ok": False, "error": rt_msg}, 500)
