@@ -369,6 +369,10 @@ struct ModsResult {
     uint64_t tail_size = 0;
 };
 
+// The main archive pair: bf2.arh/bf2.ard (Xenoblade 2) or bf3.arh/bf3.ard (Xenoblade 3), the same arh1 format.
+bool is_main_arh(const std::string& n) { return n == "bf2.arh" || n == "bf3.arh"; }
+bool is_main_ard(const std::string& n) { return n == "bf2.ard" || n == "bf3.ard"; }
+
 // Composes multiple mod bf2.arh files over the vanilla bf2.arh so entries repointed into each mod's append.bin
 // are relocated by that mod's tail_base without colliding at +0. Priority runs lowest -> highest (last writer wins).
 bool compose_arh_layers(const std::wstring& vanilla_arh, uint64_t ard_real_size,
@@ -571,7 +575,8 @@ ModsResult apply_mods(Node& root, const std::filesystem::path& host_abs) {
                 }
             }
             std::error_code arh_ec;
-            const std::filesystem::path mod_arh = r / "bf2.arh";
+            std::filesystem::path mod_arh = r / "bf2.arh";
+            if (!std::filesystem::is_regular_file(mod_arh, arh_ec)) mod_arh = r / "bf3.arh";
             if (std::filesystem::is_regular_file(mod_arh, arh_ec)) {
                 out.arh_layers.push_back(ArhLayer{long_path(mod_arh.wstring()), this_tail_base, this_has_tail, name});
             }
@@ -766,8 +771,8 @@ bool make_layout(const std::string& host_dir, Layout& L, std::string* err) {
         std::wstring vanilla_arh;
         uint64_t vanilla_ard_size = 0;
         for (const Node& k : root.kids) {
-            if (!k.is_dir && k.name == "bf2.arh") vanilla_arh = k.host;
-            if (!k.is_dir && k.name == "bf2.ard") vanilla_ard_size = k.size;
+            if (!k.is_dir && is_main_arh(k.name)) vanilla_arh = k.host;
+            if (!k.is_dir && is_main_ard(k.name)) vanilla_ard_size = k.size;
         }
         ModsResult mr = apply_mods(root, abs);
         L.ard_recs = std::move(mr.recs);
@@ -777,20 +782,20 @@ bool make_layout(const std::string& host_dir, Layout& L, std::string* err) {
             // real size come from each mod's append.bin slice in order, and the repointed entries read them. Nothing copies 15 GB.
             bool grew = false;
             for (Node& k : root.kids) {
-                if (k.is_dir || k.name != "bf2.ard") continue;
+                if (k.is_dir || !is_main_ard(k.name)) continue;
                 k.size += mr.tail_size;
                 L.ard_tails = std::move(mr.tails);
                 L.ard_tail_size = mr.tail_size;
                 grew = true;
-                NXLOG_I("mods", "mods: bf2.ard grown by %llu byte(s) across %zu tail slice(s)",
+                NXLOG_I("mods", "mods: %s grown by %llu byte(s) across %zu tail slice(s)", k.name.c_str(),
                         static_cast<unsigned long long>(mr.tail_size), L.ard_tails.size());
                 break;
             }
-            if (!grew) NXLOG_W("mods", "mods: append.bin present (%zu slice(s)) but this romfs has no bf2.ard", mr.tails.size());
+            if (!grew) NXLOG_W("mods", "mods: append.bin present (%zu slice(s)) but this romfs has no bf2.ard / bf3.ard", mr.tails.size());
         }
         if (mr.arh_layers.size() > 1 && !vanilla_arh.empty() && compose_arh_layers(vanilla_arh, vanilla_ard_size, mr.arh_layers, L.blob)) {
             for (Node& k : root.kids) {
-                if (k.is_dir || k.name != "bf2.arh") continue;
+                if (k.is_dir || !is_main_arh(k.name)) continue;
                 k.is_blob = true;
                 k.size = L.blob.size();
                 break;
@@ -1170,6 +1175,7 @@ bool RomfsImage::build(const std::string& host_dir, std::string* err) {
     }
     if (ok) {
         auto it = p_->l.by_path.find("/bf2.ard");
+        if (it == p_->l.by_path.end()) it = p_->l.by_path.find("/bf3.ard");
         if (it != p_->l.by_path.end()) {
             p_->ard_index = it->second;
             // The real size is the grown size minus the tail; the on-disk file stops there.

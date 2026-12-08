@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "nxrt/config.h"
+#include "nxrt/dispatch.h"
 #include "nxrt/extras.h"
 #include "nxrt/game.h"
 #include "nxrt/movie_vdec.h"
@@ -398,6 +399,7 @@ void nvnQueuePresentTexture(NVNqueue* queue, NVNwindow* window, int index) {
                 pms, ams, yms, static_cast<double>(t_gprof.syncs) / static_cast<double>(t_gprof.frames),
                 rms, static_cast<double>(t_gprof.rec_lists) / static_cast<double>(t_gprof.frames),
                 static_cast<double>(t_gprof.rec_cmds) / static_cast<double>(t_gprof.frames), oms);
+        nxrt::hle_profile_report(static_cast<double>(t_gprof.frames));
         t_gprof.win_start = t1;
         t_gprof.frames = t_gprof.submits = t_gprof.syncs = t_gprof.rec_lists = t_gprof.rec_cmds = 0;
         t_gprof.frame_ns = t_gprof.submit_ns = t_gprof.present_ns = t_gprof.acquire_ns = t_gprof.sync_ns = t_gprof.rec_ns = 0;
