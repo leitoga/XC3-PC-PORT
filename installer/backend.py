@@ -11,6 +11,7 @@ import re
 import shutil
 import signal
 import socketserver
+import struct
 import subprocess
 import sys
 import threading
@@ -46,7 +47,7 @@ def _game_running_elsewhere():
 
 IS_XC2 = False
 
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 GITHUB_REPO = "leitoga/XC3-PC-PORT"
 GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
@@ -1013,6 +1014,10 @@ class InstallJob:
                         self.log(f"Mod {mod_name} was not installed: {r.get('error')}")
                 except Exception as _mod_err:
                     self.log(f"Mod {mod_name} was not installed: {_mod_err}")
+            try:
+                install_bundled_mods(self.log)
+            except Exception as _mod_err:
+                self.log(f"Bundled mod note: {_mod_err}")
             state["steps"]["prepare"] = {
                 "finished": now_iso(),
                 "seconds": round(time.time() - t0, 1),
@@ -1230,9 +1235,22 @@ UPDATER = Updater()
 
 
 # ---- Bundled mods generated from the user's own dump ----------------------------------------------------------
-# Only the mods named here are offered by the installer and the Mods tab. Each ships a make_mod.py with
-# build(romfs, mod_dir) and is_built(mod_dir); no game data ships with them.
-BUNDLED_MODS = {}
+# Mods listed here are offered in the Mods tab and built locally from the user's own dump/romfs/bf3.arh + bf3.ard.
+# Patch-based mods live in run/bundled_mods/<name>/{patch.json,append.bin} inside the AppImage; script-based mods
+# ship a make_mod.py with build(romfs, mod_dir) and is_built(mod_dir).
+BUNDLED_MODS = {
+    "Xenoblade 3 - Retraduccion Unburger ES": {
+        "title": {
+            "es": "Retraducción al español (Unburger ES)",
+            "en": "Spanish Retranslation (Unburger ES)",
+        },
+        "desc": {
+            "es": "Retraducción completa al español (67.307 cadenas, basada en Unburger)",
+            "en": "Full Spanish retranslation (67,307 strings, based on Unburger)",
+        },
+        "kind": "patch",
+    },
+}
 _BUNDLED_LOCK = threading.Lock()
 
 
@@ -1244,6 +1262,42 @@ def _bundled_mod_script(name):
     return None
 
 
+def _bundled_patch_dir(name):
+    p = BUNDLE_ROOT / "run" / "bundled_mods" / name
+    if (p / "patch.json").is_file() and (p / "append.bin").is_file():
+        return p
+    return None
+
+
+def _bundled_seen_path():
+    return PORT_ROOT / "run" / "mods" / ".bundled_installed.json"
+
+
+def _load_bundled_seen():
+    p = _bundled_seen_path()
+    try:
+        if p.is_file():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return set(str(x) for x in data)
+    except Exception:
+        pass
+    return set()
+
+
+def _mark_bundled_seen(name):
+    p = _bundled_seen_path()
+    try:
+        seen = _load_bundled_seen()
+        if name in seen:
+            return
+        seen.add(name)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(sorted(seen), indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _load_mod_module(script):
     import importlib.util
     spec = importlib.util.spec_from_file_location(f"bundled_mod_{script.parent.name}", script)
@@ -1252,18 +1306,62 @@ def _load_mod_module(script):
     return mod
 
 
+def _build_patch_mod(name, src, romfs, dst):
+    """Build a patch-based bundled mod into dst using the user's own dump/romfs/bf3.{arh,ard}."""
+    patch = json.loads((src / "patch.json").read_text(encoding="utf-8"))
+    arh_name = patch.get("arh_name", "bf3.arh")
+    ard_name = patch.get("ard_name", "bf3.ard")
+    arh_path, ard_path = romfs / arh_name, romfs / ard_name
+    if not arh_path.is_file() or not ard_path.is_file():
+        raise RuntimeError(f"Missing {arh_name}/{ard_name} in {romfs}")
+    arh = bytearray(arh_path.read_bytes())
+    ard_size = ard_path.stat().st_size
+    if hashlib.sha256(arh).hexdigest() != patch["arh_sha256"] or ard_size != patch["ard_size"]:
+        ver = patch.get("game_version", "3.0.0")
+        raise RuntimeError(f"Made for game version {ver}, dump differs.")
+    ent_off = patch["entries_offset"]
+    for fid, off, length in patch["entries"]:
+        struct.pack_into("<QIIII", arh, ent_off + fid * 24, ard_size + off, length, 0, 0, fid)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.parent / (".tmp-" + name)
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        (tmp / ".ard").mkdir(parents=True)
+        (tmp / "romfs").mkdir()
+        shutil.copyfile(src / "append.bin", tmp / ".ard" / "append.bin")
+        if hashlib.sha256((tmp / ".ard" / "append.bin").read_bytes()).hexdigest() != patch["append_sha256"]:
+            raise RuntimeError("append.bin is damaged.")
+        (tmp / "romfs" / arh_name).write_bytes(arh)
+        prep = patch.get("prepared_hash", "")
+        if prep:
+            (tmp / ".ard" / "prepared.txt").write_text(f"{prep}\n", encoding="utf-8")
+        if dst.exists():
+            shutil.rmtree(dst)
+        tmp.rename(dst)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    _mark_bundled_seen(name)
+    return f"Installed {name} ({len(patch['entries'])} files patched)."
+
+
 def bundled_mods_status():
     out = []
     for name, meta in BUNDLED_MODS.items():
-        script = _bundled_mod_script(name)
         dst = PORT_ROOT / "run" / "mods" / name
-        built = False
-        if script and dst.is_dir():
-            try:
-                built = bool(_load_mod_module(script).is_built(dst))
-            except Exception:
-                built = False
-        out.append({"name": name, "title": meta["title"], "desc": meta["desc"], "available": bool(script),
+        if meta.get("kind") == "patch":
+            pdir = _bundled_patch_dir(name)
+            avail = bool(pdir)
+            built = (dst / "romfs" / "bf3.arh").is_file() and (dst / ".ard" / "append.bin").is_file()
+        else:
+            script = _bundled_mod_script(name)
+            avail = bool(script)
+            built = False
+            if script and dst.is_dir():
+                try:
+                    built = bool(_load_mod_module(script).is_built(dst))
+                except Exception:
+                    built = False
+        out.append({"name": name, "title": meta["title"], "desc": meta["desc"], "available": avail,
                     "installed": dst.is_dir(), "built": built})
     return out
 
@@ -1272,12 +1370,31 @@ def install_bundled_mod(name, log=None):
     """Copies a bundled mod into run/mods, builds it from this install's romfs and enables it."""
     if name not in BUNDLED_MODS:
         return {"ok": False, "error": "Unknown mod."}
-    script = _bundled_mod_script(name)
-    if not script:
-        return {"ok": False, "error": "This mod is not included in this build."}
+    meta = BUNDLED_MODS[name]
     romfs = PORT_ROOT / "dump" / "romfs"
     if not (romfs / "bf3.arh").is_file():
         return {"ok": False, "error": "Install the game first (dump/romfs not found)."}
+    if meta.get("kind") == "patch":
+        pdir = _bundled_patch_dir(name)
+        if not pdir:
+            return {"ok": False, "error": "This mod is not included in this build."}
+        with _BUNDLED_LOCK:
+            dst = PORT_ROOT / "run" / "mods" / name
+            try:
+                msg = _build_patch_mod(name, pdir, romfs, dst)
+            except Exception as e:
+                if log:
+                    log(f"Mod {name}: {e}")
+                return {"ok": False, "error": str(e)}
+            nxrt_ini = PORT_ROOT / "run" / "nxrt.ini"
+            disabled = [x for x in MGR._read_disabled_mods(nxrt_ini) if x != name]
+            update_ini_keys(nxrt_ini, {"fs": {"mods": "mods"}, "mods": {"disabled": ",".join(disabled)}})
+        if log:
+            log(f"Mod {name}: {msg}")
+        return {"ok": True, "message": msg}
+    script = _bundled_mod_script(name)
+    if not script:
+        return {"ok": False, "error": "This mod is not included in this build."}
     with _BUNDLED_LOCK:
         dst = PORT_ROOT / "run" / "mods" / name
         dst.mkdir(parents=True, exist_ok=True)
@@ -1300,6 +1417,40 @@ def install_bundled_mod(name, log=None):
     if log:
         log(f"Mod {name}: {msg}")
     return {"ok": True, "message": msg}
+
+
+def install_bundled_mods(log=None, only_new=False):
+    """Install patch-based mods shipped with the AppImage, building each bf3.arh from the user's own dump."""
+    src_root = BUNDLE_ROOT / "run" / "bundled_mods"
+    if not src_root.is_dir():
+        return
+    romfs = PORT_ROOT / "dump" / "romfs"
+    if not (romfs / "bf3.arh").is_file() or not (romfs / "bf3.ard").is_file():
+        return
+    seen = _load_bundled_seen()
+    for src in sorted(src_root.iterdir()):
+        if not (src / "patch.json").is_file() or not (src / "append.bin").is_file():
+            continue
+        name = src.name
+        dst = PORT_ROOT / "run" / "mods" / name
+        if dst.exists():
+            _mark_bundled_seen(name)
+            if log:
+                log(f"Bundled mod already present, kept as is: {name}")
+            continue
+        if only_new and name in seen:
+            continue
+        with _BUNDLED_LOCK:
+            try:
+                msg = _build_patch_mod(name, src, romfs, dst)
+                nxrt_ini = PORT_ROOT / "run" / "nxrt.ini"
+                if nxrt_ini.is_file():
+                    update_ini_keys(nxrt_ini, {"fs": {"mods": "mods"}})
+                if log:
+                    log(msg)
+            except Exception as e:
+                if log:
+                    log(f"Bundled mod skipped ({e}): {name}")
 
 
 def install_shortcut_icon(fallback):
@@ -1528,6 +1679,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         ok_rt, rt_msg = refresh_runtime_libs()
         if not ok_rt:
             return self._send_json({"ok": False, "error": rt_msg}, 500)
+        try:
+            install_bundled_mods(only_new=True)
+        except Exception as e:
+            print(f"bundled mods check skipped: {e}", file=sys.stderr)
         _GAME_PROC = subprocess.Popen(["bash", str(jugar)], cwd=str(PORT_ROOT / "run"), start_new_session=True)
         return self._send_json({"ok": True})
 

@@ -60,6 +60,10 @@ cp "$ROOT/run/nxrt.ini" "$ROOT/run/controls.ini" "$ROOT/run/jugar.sh" "$SHARE/ru
 chmod 755 "$SHARE/run/jugar.sh"
 cp -a "$ROOT/run/shader_cache/spirv" "$SHARE/run/shader_cache/"
 echo "shaders: $(find "$SHARE/run/shader_cache/spirv" -name '*.spv' | wc -l)"
+if [ -d "$ROOT/run/bundled_mods" ]; then
+  cp -a "$ROOT/run/bundled_mods" "$SHARE/run/"
+  echo "bundled_mods: $(find "$SHARE/run/bundled_mods" -maxdepth 1 -mindepth 1 -type d | wc -l)"
+fi
 
 # 7. Icon & .desktop metadata
 cp "$SCRIPT_DIR/ui/assets/icon_256.png" "$APPDIR/xc3-switch2-port.png"

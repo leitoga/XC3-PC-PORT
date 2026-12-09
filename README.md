@@ -49,7 +49,7 @@ This is a native **Linux x86_64** port of *Xenoblade Chronicles 3 — Switch 2 E
 
 - **This repository:** installer, recompilation tools, scripts, configuration and artwork.
 - **Not included:** shaders, translated game text, built binaries and anything else taken from the game.
-- **AppImage builds ([Releases](https://github.com/leitoga/XC3-PC-PORT/releases/latest)):** `Xenoblade3-Switch2-Port-x86_64.AppImage` additionally bundles 23,373 shaders translated from the game and NVIDIA's DLSS runtime. The shaders are derived from the game and belong to its owners. They do not contain the game itself, and **you still need your own dump**.
+- **AppImage builds ([Releases](https://github.com/leitoga/XC3-PC-PORT/releases/latest)):** `Xenoblade3-Switch2-Port-x86_64.AppImage` additionally bundles 23,373 shaders translated from the game, a Spanish retranslation of the game text (`Xenoblade 3 - Retraduccion Unburger ES`, built locally from your own dump), and NVIDIA's DLSS runtime. These extras are derived from the game and belong to its owners. They do not contain the game itself, and **you still need your own dump**.
 
 The full runtime source is in `runtime-src/`. NVIDIA's DLSS SDK is not included in the repository.
 
