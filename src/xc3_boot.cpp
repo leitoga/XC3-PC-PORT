@@ -2698,10 +2698,10 @@ int main(int argc, char **argv) {
     // console paces such a title by its present interval; XC2 never asks for one, so [nvn] present_interval_hz supplies the rate and
     // the frame limiter (above) holds it. NXRT_NVN_PRESENT_INTERVAL_HZ=0 turns pacing off, =60 asks for 60.
     if (!nxrt::config_has("nvn", "present_interval_hz")) nxrt::config_set("nvn", "present_interval_hz", "30");
-    nxrt::config_set("system", "language", "AmericanEnglish");   // Monolith dev_setting refuses the zh-Hans the host reports
+    if (!nxrt::config_has("system", "language")) nxrt::config_set("system", "language", "AmericanEnglish");
     // The game's own languages (an older launch.env listed American English, which crashes the Event Theater); env wins over config_set.
     // (XC3: sin lista de idiomas fija del XC2)
-    nxrt::config_set("system", "region", "USA");
+    if (!nxrt::config_has("system", "region")) nxrt::config_set("system", "region", "USA");
     // F11 (see LiveInput) traces the next frame; with this default the trace also writes every sampled texture's prepared
     // bytes next to the render target dumps (texdump_f11\t<id>.bin/.txt/.raw), so a hands-on bug report carries its own
     // textures. NXRT_NVN_TRACE_DUMP_TEX overrides the folder; "off" / "-" / an empty value turns the texture dump off (a multi-frame

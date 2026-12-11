@@ -13,9 +13,11 @@
 #include <cstdio>
 #include <cstring>
 #include <immintrin.h>
+#ifndef _WIN32
 #include <sched.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
 
 #include "nxrt/abi.h"
 #include "nxrt/hooks.h"
@@ -34,7 +36,14 @@ bool g_probe = false;
 struct LockOwner { std::atomic<uint64_t> lock{0}; std::atomic<uint32_t> tid{0}; std::atomic<uint64_t> lr{0}; };
 LockOwner g_owner[4096];
 inline LockOwner& owner_slot(uint64_t a) { return g_owner[(a >> 2) * 0x9E3779B97F4A7C15ull >> 52]; }
-inline uint32_t host_tid() { static thread_local uint32_t t = static_cast<uint32_t>(syscall(SYS_gettid)); return t; }
+inline uint32_t host_tid() {
+#ifdef _WIN32
+    static thread_local uint32_t t = static_cast<uint32_t>(GetCurrentThreadId());
+#else
+    static thread_local uint32_t t = static_cast<uint32_t>(syscall(SYS_gettid));
+#endif
+    return t;
+}
 inline void note_owner(uint64_t a, uint64_t lr) {
     LockOwner& o = owner_slot(a);
     o.lock.store(a, std::memory_order_relaxed); o.tid.store(host_tid(), std::memory_order_relaxed); o.lr.store(lr, std::memory_order_relaxed);
@@ -73,6 +82,7 @@ int spinlock_hook(::Ctx* c, uint64_t, void*) {
                 return 1;
             }
         }
+#ifndef _WIN32
         if (g_probe && prev_tid && round == 4000) {   // ~20+ ms esperando: en qué estado está el que lo tiene (R = listo sin correr, S = dormido)
             static std::atomic<int> n2{0};
             if (n2.fetch_add(1) < 60) {
@@ -91,8 +101,13 @@ int spinlock_hook(::Ctx* c, uint64_t, void*) {
                 NXLOG_I(kTag, "spinlock %llx: holder tid %u state %c prio %d nice %d cpu %d syscall [%.60s]; waiter on cpu %d", (unsigned long long)a, prev_tid, st, prio, nice, cpu, sc, sched_getcpu());
             }
         }
+#endif
         if (timeout > 0.0f && std::chrono::duration<float>(clk::now() - t0).count() > timeout) return 1;   // se rinde como el original
+#ifdef _WIN32
+        if (round >= 8) SwitchToThread();
+#else
         if (round >= 8) sched_yield();
+#endif
     }
 }
 

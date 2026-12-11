@@ -263,38 +263,70 @@ def main():
     n = Nup(a.nup)
     for i, t in enumerate(n.titles):
         print("título %d: id %016X versión %d" % (i, t["id"], t["version"]), flush=True)
-    games = [i for i, t in enumerate(n.titles) if t["exefs"] != 0xffffffff] or list(range(len(n.titles)))
-    ti = a.title if a.title is not None else max(games, key=lambda i: n.titles[i]["version"])
-    t = n.titles[ti]
-    extract_title(n, t, a.out, a.only)
-    if a.title is not None or t["romfs"] != 0xffffffff or a.only == "exefs":
-        dlcs = [i for i, d in enumerate(n.titles) if i != ti and d["exefs"] == 0xffffffff and d["romfs"] != 0xffffffff]
-        data_ti = None
-    else:
-        # Switch 2 Edition: the game's RomFS ships as an add-on content (data) title, which the game also opens
-        # through aoc. Take the largest one: it goes to dlc/<id>/romfs and romfs/ points to it.
-        dlcs = [i for i, d in enumerate(n.titles) if i != ti and d["exefs"] == 0xffffffff and d["romfs"] != 0xffffffff]
-        size = lambda i: sum(r[2] for _, r in n.walk(n.titles[i]["romfs"]))
-        data_ti = max(dlcs, key=size) if dlcs else None
-        if data_ti is not None:
-            d = n.titles[data_ti]
-            print("RomFS del juego en el título %016X" % d["id"], flush=True)
-            if a.out and a.dlc:
-                sub = os.path.join("dlc", "%016x" % d["id"])
-                extract_title(n, d, os.path.join(a.out, sub), "romfs")
-                link = os.path.join(a.out, "romfs")
-                if not os.path.lexists(link):
+
+    if a.title is not None:
+        extract_title(n, n.titles[a.title], a.out, a.only)
+        return
+
+    prog_titles = [t for t in n.titles if t["exefs"] != 0xffffffff]
+    dlc_titles = [t for t in n.titles if t["exefs"] == 0xffffffff and t["romfs"] != 0xffffffff]
+    if not prog_titles:
+        prog_titles = list(n.titles)
+        dlc_titles = []
+
+    # 1. Extract ExeFS from the highest-version / richest Switch 2 program title (e.g. 8 modules incl. subsdk1..3)
+    if not a.only or a.only == "exefs":
+        best_exefs = max(
+            prog_titles,
+            key=lambda t: (t["version"], len(list(n.walk(t["exefs"]))), t["id"]),
+        )
+        print("Extrayendo exefs desde título %016X..." % best_exefs["id"], flush=True)
+        extract_title(n, best_exefs, a.out, "exefs")
+
+    if a.only == "exefs":
+        return
+
+    # 2. Extract RomFS (+ optional DLC / Switch 2 Upgrade Packs)
+    prog_with_romfs = [t for t in prog_titles if t["romfs"] != 0xffffffff]
+    data_t = None
+    if prog_with_romfs:
+        # Base + Update titles carry RomFS (XC1, XC2, XCX): extract in ascending (version, id) order
+        for t in sorted(prog_with_romfs, key=lambda t: (t["version"], t["id"])):
+            extract_title(n, t, a.out, "romfs")
+    elif dlc_titles:
+        # Switch 2 Edition where game RomFS ships inside an add-on data title (XC3): largest DLC title is main RomFS
+        data_t = max(dlc_titles, key=lambda d: sum(r[2] for _, r in n.walk(d["romfs"])))
+        print("RomFS del juego en el título %016X" % data_t["id"], flush=True)
+        if a.out and a.dlc:
+            sub = os.path.join("dlc", "%016x" % data_t["id"])
+            extract_title(n, data_t, os.path.join(a.out, sub), "romfs")
+            link = os.path.join(a.out, "romfs")
+            if not os.path.lexists(link):
+                linked = False
+                if os.name == "nt":
+                    abs_tgt = os.path.abspath(os.path.join(a.out, sub, "romfs"))
+                    rc = subprocess.run(
+                        ["cmd", "/c", "mklink", "/J", os.path.abspath(link), abs_tgt],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=_WIN_NO_WINDOW,
+                    ).returncode
+                    linked = (rc == 0)
+                if not linked:
                     try:
                         os.symlink(os.path.join(sub, "romfs"), link)
+                        linked = True
                     except OSError:
-                        extract_title(n, d, a.out, "romfs")
-            else:
-                extract_title(n, d, a.out, "romfs")
+                        pass
+                if not linked:
+                    extract_title(n, data_t, a.out, "romfs")
+        else:
+            extract_title(n, data_t, a.out, "romfs")
+
     if a.dlc and a.out:
-        for i in dlcs:
-            if i == data_ti:
+        for d in dlc_titles:
+            if d is data_t:
                 continue
-            d = n.titles[i]
             extract_title(n, d, os.path.join(a.out, "dlc", "%016x" % d["id"]), "romfs",
                           label="dlc %016X " % d["id"])
 

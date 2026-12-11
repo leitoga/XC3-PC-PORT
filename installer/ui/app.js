@@ -39,6 +39,7 @@ const I18N = {
     dest_path: "Carpeta de instalación",
     browse: "Examinar",
     force_rebuild: "Forzar recompilación completa (ignorar caché)",
+    mod_unburger_install: "Instalar mod: Retraducción Unburger ES (Subtítulos)",
     bundled_mods: "Mods incluidos (se generan desde tu juego)",
     bundled_install: "Instalar",
     bundled_rebuild: "Regenerar",
@@ -79,6 +80,7 @@ const I18N = {
       desc_source_path: ["Archivo .nup o carpeta", "Seleccioná tu copia dumpeada de Xenoblade Chronicles 3 (Switch 2 Edition): el .nup trae el juego, la actualización y los DLC (Expansion Pass y Future Redeemed)."],
       desc_dest_path: ["Carpeta de instalación", "Carpeta grabable donde se extraerá el dump, se compilará el binario nativo xc3_boot y se guardarán los shaders y partidas."],
       desc_force: ["Recompilación completa", "Por defecto el instalador reutiliza pasos ya completados en xc3-install.json. Activá esto para rehacer todo desde cero."],
+      desc_mod_unburger: ["Retraducción Unburger ES", "Incluye la retraducción completa al español (67.307 cadenas, basada en Unburger) generada localmente desde tu propio dump. Se puede activar, desactivar o regenerar en cualquier momento desde la pestaña Mods."],
       desc_step_extract: ["Paso 1 · Extracción", "Extrae los módulos ejecutables (main, sdk, subsdk0-3, rtld), el RomFS y los DLC (~32 GB) desde tu dump. Necesitás ~40 GB libres."],
       desc_step_lift: ["Paso 2 · Levantado ARM64", "Traduce los 7 módulos ARM64 de Switch 2 a C++ nativo."],
       desc_step_compile: ["Paso 3 · Compilación y Enlace", "Compila en paralelo usando todos los núcleos de tu CPU y enlaza xc3_boot con el runtime Vulkan + NVIDIA NGX DLSS 4."],
@@ -137,6 +139,7 @@ const I18N = {
     dest_path: "Install folder",
     browse: "Browse",
     force_rebuild: "Force full rebuild (ignore cache)",
+    mod_unburger_install: "Install mod: Spanish Retranslation (Unburger ES)",
     bundled_mods: "Included mods (built from your game)",
     bundled_install: "Install",
     bundled_rebuild: "Rebuild",
@@ -177,6 +180,7 @@ const I18N = {
       desc_source_path: ["Dump file / folder", "Select your dumped copy of Xenoblade Chronicles 3 (Switch 2 Edition): the .nup carries the game, the update and the DLC (Expansion Pass and Future Redeemed)."],
       desc_dest_path: ["Install folder", "Writable directory where the dump will be extracted, xc3_boot compiled, and shaders/saves stored."],
       desc_force: ["Force full rebuild", "By default completed steps in xc3-install.json are reused. Enable this to rebuild from scratch."],
+      desc_mod_unburger: ["Spanish Retranslation (Unburger ES)", "Includes the full Spanish retranslation (67,307 strings, based on Unburger) built locally from your own dump. You can enable, disable, or rebuild it anytime in the Mods tab."],
       desc_step_extract: ["Step 1 · Extraction", "Extracts the Switch 2 executables (main, sdk, subsdk0-3, rtld), the RomFS and the DLC (~32 GB) from your dump. Needs ~40 GB free."],
       desc_step_lift: ["Step 2 · ARM64 Lifting", "Lifts the 7 Switch 2 ARM64 modules to native C++."],
       desc_step_compile: ["Step 3 · Compile & Link", "Compiles lifted modules across all CPU threads and links xc3_boot with Vulkan + NVIDIA NGX DLSS 4."],
@@ -203,6 +207,7 @@ let lang = "es";
 let activeTab = "install";
 let sourceMode = "nup";
 let forceRebuild = false;
+let installModUnburger = true;
 let currentSettings = {};
 let settingsLoaded = false;
 
@@ -233,6 +238,8 @@ async function launchGame() {
         tip.textContent = (lang === "es") ? "El juego ya está abierto." : "The game is already running.";
       else
         tip.textContent = res.error || "Error";
+    } else if (window.__IS_WINDOWS) {
+      setTimeout(() => { api("/api/shutdown", "POST").catch(() => {}); window.close(); }, 600);
     }
   } catch (e) {
     tip.textContent = String(e);
@@ -357,6 +364,7 @@ function wireToggle(id, onChange) {
   });
 }
 wireToggle("toggle-force", v => { forceRebuild = v; });
+wireToggle("toggle-mod-unburger", v => { installModUnburger = v; });
 wireToggle("toggle-vsync", v => { currentSettings.vsync = v; });
 wireToggle("toggle-fps", v => { currentSettings.fps_show = v; });
 
@@ -387,7 +395,12 @@ document.getElementById("btn-apply-upd").addEventListener("click", async () => {
 document.getElementById("btn-shortcut").addEventListener("click", async () => {
   const res = await api("/api/shortcut", "POST");
   if (res.ok) {
-    document.getElementById("ftr-tip").textContent = `Shortcut created: ${res.path}`;
+    const extra = res.start_menu_path ? ` + ${res.start_menu_path}` : "";
+    document.getElementById("ftr-tip").textContent = (lang === "es")
+      ? `Acceso directo creado: ${res.path}${extra}`
+      : `Shortcut created: ${res.path}${extra}`;
+  } else if (res.error) {
+    document.getElementById("ftr-tip").textContent = res.error;
   }
 });
 
@@ -439,7 +452,9 @@ document.getElementById("btn-primary").addEventListener("click", async () => {
     const dst = document.getElementById("input-dest").value.trim();
     const glang = document.getElementById("sel-glang-install").value;
     const upsc = document.getElementById("sel-upscaler-install").value;
-    const res = await api("/api/install", "POST", { source: src, mode: sourceMode, force: forceRebuild, dest: dst, game_language: glang, upscaler: upsc, extra_mods: [] });
+    const extraMods = [];
+    if (installModUnburger) extraMods.push("Xenoblade 3 - Retraduccion Unburger ES");
+    const res = await api("/api/install", "POST", { source: src, mode: sourceMode, force: forceRebuild, dest: dst, game_language: glang, upscaler: upsc, extra_mods: extraMods });
     if (!res.ok) document.getElementById("ftr-tip").textContent = res.message || "Error";
   }
 });

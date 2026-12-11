@@ -21,11 +21,9 @@ third_party/
 
 # Compiled installer binaries & cached packaging tools
 installer/build-tools/
-installer/xcx-installer
-installer/xc3-installer
-installer/XenobladeX-Installer.exe
-xcx-install.json
-xc3-install.json
+installer/xc*-installer
+installer/Xenoblade*-Installer.exe
+xc*-install.json
 
 # Logs and temporary outputs
 *.log

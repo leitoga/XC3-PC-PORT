@@ -65,6 +65,42 @@ PORT_ROOT = Path(os.environ.get("XC3_INSTALL_DIR", str(DEFAULT_INSTALL_ROOT))).e
 UI_DIR = INSTALLER_DIR / "ui"
 NUP_EXTRACTOR = INSTALLER_DIR / "tools" / "nup-extraer.py"
 
+_LAUNCHER_CFG_DIR = (
+    (Path(os.environ.get("LOCALAPPDATA", "")) / "Xenoblade3-Switch2-Port")
+    if (os.name == "nt" and os.environ.get("LOCALAPPDATA"))
+    else (Path.home() / ".config" / "Xenoblade3-Switch2-Port")
+)
+_LAUNCHER_CFG_FILE = _LAUNCHER_CFG_DIR / "launcher.json"
+
+
+def _load_saved_port_root():
+    try:
+        if _LAUNCHER_CFG_FILE.is_file():
+            data = json.loads(_LAUNCHER_CFG_FILE.read_text(encoding="utf-8"))
+            p = data.get("port_root", "")
+            if p:
+                cand = Path(p).expanduser().resolve()
+                if cand.is_dir():
+                    return cand
+    except Exception:
+        pass
+    return None
+
+
+def _save_port_root(p: Path):
+    try:
+        _LAUNCHER_CFG_DIR.mkdir(parents=True, exist_ok=True)
+        _LAUNCHER_CFG_FILE.write_text(json.dumps({"port_root": str(p.resolve())}, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+if os.name == "nt" and not os.environ.get("XC3_INSTALL_DIR"):
+    _saved_root = _load_saved_port_root()
+    if _saved_root is not None:
+        PORT_ROOT = _saved_root
+
+
 
 def install_state_file():
     return PORT_ROOT / "xc3-install.json"
@@ -85,7 +121,8 @@ def _detect_gpu_info():
             ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
             stderr=subprocess.DEVNULL,
             text=True,
-            timeout=2,
+            timeout=3,
+            creationflags=_WIN_NO_WINDOW,
         ).strip()
         if out:
             parts = [p.strip() for p in out.splitlines()[0].split(",")]
@@ -96,6 +133,53 @@ def _detect_gpu_info():
                 vram_mb = int(parts[1])
     except Exception:
         pass
+
+    if gpu_vendor == "unknown" and os.name == "nt":
+        try:
+            ps = (
+                "Get-CimInstance Win32_VideoController | "
+                "Select-Object Name,AdapterRAM | ConvertTo-Json -Compress"
+            )
+            pout = subprocess.check_output(
+                ["powershell", "-NoProfile", "-Command", ps],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                creationflags=_WIN_NO_WINDOW,
+            ).strip()
+            if pout:
+                items = json.loads(pout)
+                if isinstance(items, dict):
+                    items = [items]
+                # Prefer discrete GPU (NVIDIA/AMD/Intel Arc) over Basic Display / integrated
+                scored = []
+                for it in items:
+                    nm = str(it.get("Name") or "").strip()
+                    low = nm.lower()
+                    if not nm or "basic display" in low or "virtual" in low or "parsec" in low:
+                        continue
+                    ram = int(it.get("AdapterRAM") or 0)
+                    ram_mb = int(ram / (1024 * 1024)) if ram > 0 else 0
+                    if "nvidia" in low or "geforce" in low or "rtx" in low or "gtx" in low:
+                        vnd, prio = "nvidia", 3
+                    elif "amd" in low or "radeon" in low:
+                        vnd, prio = "amd", (3 if ("rx " in low or "pro " in low or "vega" in low) else 2)
+                    elif "intel" in low:
+                        vnd, prio = "intel", (2 if "arc" in low else 1)
+                    else:
+                        vnd, prio = "unknown", 0
+                    scored.append((prio, ram_mb, nm, vnd))
+                if scored:
+                    scored.sort(reverse=True)
+                    _, ram_mb, nm, vnd = scored[0]
+                    gpu_name = nm
+                    gpu_vendor = vnd
+                    if ram_mb > 0:
+                        vram_mb = ram_mb
+        except Exception:
+            pass
 
     if gpu_vendor == "unknown" and os.name != "nt":
         try:
@@ -171,7 +255,6 @@ def _detect_gpu_info():
         recommended = "fsr3"
     return gpu_name, gpu_vendor, vram_mb, recommended
 
-
 def _detect_hardware_once():
     global _HW_CACHE
     if _HW_CACHE is not None:
@@ -220,13 +303,33 @@ def _detect_hardware_once():
     return _HW_CACHE
 
 
+def _win_toolchain_info():
+    if os.name != "nt":
+        return None
+    for base in (PORT_ROOT, BUNDLE_ROOT):
+        tc_mod = base / "scripts" / "win" / "toolchain.py"
+        if tc_mod.is_file():
+            try:
+                import importlib.util
+                spec = importlib.util.spec_from_file_location("nx_win_tc", tc_mod)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod.discover_toolchain(base)
+            except Exception:
+                pass
+    return None
+
+
 def detect_system():
     hw = _detect_hardware_once()
+    win_tc = _win_toolchain_info() if os.name == "nt" else None
     if os.name == "nt":
         tools = {
-            "clang": bool(shutil.which("clang-cl") or shutil.which("clang++")),
-            "zstd": bool(shutil.which("zstd")),
-            "ar": bool(shutil.which("llvm-lib") or shutil.which("lib") or shutil.which("ar")),
+            "clang": bool((win_tc and win_tc.get("clang_cl")) or shutil.which("clang-cl") or shutil.which("clang++")),
+            "zstd": True,  # Python zstandard is installed automatically in .venv
+            "ar": bool((win_tc and win_tc.get("llvm_lib")) or shutil.which("llvm-lib") or shutil.which("lib")),
+            "msvc": bool(win_tc and win_tc.get("msvc")),
+            "sdk": bool(win_tc and win_tc.get("sdk_inc")),
             "picker": True,
         }
     else:
@@ -244,8 +347,8 @@ def detect_system():
         "vram_mb": hw["vram_mb"],
         "recommended_upscaler": hw["recommended_upscaler"],
         "tools": tools,
+        "win_toolchain": win_tc,
     }
-
 
 def load_install_json():
     f = install_state_file()
@@ -727,14 +830,18 @@ class InstallJob:
 
     def run_cmd(self, cmd, cwd, on_line=None):
         self.log("$ " + " ".join(str(x) for x in cmd))
-        p = subprocess.Popen(
-            cmd,
-            cwd=str(cwd),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
+        kw = {
+            "cwd": str(cwd),
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 1,
+        }
+        if os.name == "nt":
+            kw["creationflags"] = _WIN_NO_WINDOW
+        p = subprocess.Popen(cmd, **kw)
         with self.lock:
             self.proc = p
         for line in p.stdout:
@@ -757,6 +864,7 @@ class InstallJob:
                 return False, "An installation is already running."
             if dest_path:
                 PORT_ROOT = Path(dest_path).expanduser().resolve()
+                _save_port_root(PORT_ROOT)
             self.running = True
             self.cancelled = False
             self.error = ""
@@ -773,50 +881,120 @@ class InstallJob:
         return True, "Started"
 
     def _stage_bundle_into_dest(self):
-        """When running from a read-only AppImage or staging into a new folder, copy build scaffolding & runtime libs."""
+        """When running from a read-only AppImage or staging into a new folder, copy/refresh build scaffolding & runtime libs."""
         if BUNDLE_ROOT.resolve() == PORT_ROOT.resolve():
             return
         PORT_ROOT.mkdir(parents=True, exist_ok=True)
         self.log(f"Staging port runtime & toolchain into {PORT_ROOT}...")
-        dirs = (
-            ("recomp", "scripts", "sites", "src", "runtime-src/include", "build/runtime-win", "build/win-deps", "run/assets")
-            if os.name == "nt"
-            else ("recomp", "scripts", "sites", "src", "runtime-src/include", "build/runtime-ngx", "third_party/ngx-sdk", "run/assets")
-        )
-        for rel in dirs:
-            s = BUNDLE_ROOT / rel
-            d = PORT_ROOT / rel
-            if s.exists() and not d.exists():
-                d.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(s, d)
-        files = ("run/nxrt.ini", "run/controls.ini", "run/jugar.bat") if os.name == "nt" else ("run/nxrt.ini", "run/controls.ini", "run/jugar.sh")
-        for rel_file in files:
-            s = BUNDLE_ROOT / rel_file
-            d = PORT_ROOT / rel_file
-            if s.exists() and not d.exists():
-                d.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(s, d)
-        # Copy validated SPIR-V shaders if not yet staged
+        if os.name == "nt":
+            refresh_dirs = (
+                "recomp", "scripts", "sites", "src", "runtime-src/include",
+                "build/runtime-win", "build/win-deps", "run/assets", "run/bundled_mods", "installer",
+            )
+            for rel in refresh_dirs:
+                s = BUNDLE_ROOT / rel
+                d = PORT_ROOT / rel
+                if s.exists():
+                    d.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(s, d, dirs_exist_ok=True)
+            for exe_cand in (BUNDLE_ROOT / "Xenoblade3-Installer.exe", BUNDLE_ROOT / "installer" / "Xenoblade3-Installer.exe"):
+                if exe_cand.is_file():
+                    dst_exe = PORT_ROOT / "Xenoblade3-Installer.exe"
+                    try:
+                        if not dst_exe.exists() or exe_cand.resolve() != dst_exe.resolve():
+                            shutil.copy2(exe_cand, dst_exe)
+                    except OSError:
+                        pass
+                    break
+            for rel_file in ("run/jugar.bat",):
+                s = BUNDLE_ROOT / rel_file
+                d = PORT_ROOT / rel_file
+                if s.exists():
+                    d.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(s, d)
+            for rel_file in ("run/nxrt.ini", "run/controls.ini"):
+                s = BUNDLE_ROOT / rel_file
+                d = PORT_ROOT / rel_file
+                if s.exists() and not d.exists():
+                    d.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(s, d)
+        else:
+            dirs = ("recomp", "scripts", "sites", "src", "runtime-src/include", "build/runtime-ngx", "third_party/ngx-sdk", "run/assets")
+            for rel in dirs:
+                s = BUNDLE_ROOT / rel
+                d = PORT_ROOT / rel
+                if s.exists() and not d.exists():
+                    d.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(s, d)
+            for rel_file in ("run/nxrt.ini", "run/controls.ini", "run/jugar.sh"):
+                s = BUNDLE_ROOT / rel_file
+                d = PORT_ROOT / rel_file
+                if s.exists() and not d.exists():
+                    d.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(s, d)
         spv_src = BUNDLE_ROOT / "run" / "shader_cache" / "spirv"
         spv_dst = PORT_ROOT / "run" / "shader_cache" / "spirv"
         if spv_src.is_dir() and not spv_dst.exists():
             spv_dst.parent.mkdir(parents=True, exist_ok=True)
-            self.log("Copying 23,373 pre-validated SPIR-V shaders...")
+            self.log("Copying pre-validated SPIR-V shaders...")
             shutil.copytree(spv_src, spv_dst)
 
     def _ensure_venv(self):
         vpy = (PORT_ROOT / ".venv" / "Scripts" / "python.exe") if os.name == "nt" else (PORT_ROOT / ".venv" / "bin" / "python")
         vpip = (PORT_ROOT / ".venv" / "Scripts" / "pip.exe") if os.name == "nt" else (PORT_ROOT / ".venv" / "bin" / "pip")
         if vpy.exists():
+            if os.name == "nt":
+                chk = subprocess.run(
+                    [str(vpy), "-c", "import capstone, lz4, elftools, zstandard"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=_WIN_NO_WINDOW,
+                )
+                if chk.returncode == 0:
+                    return vpy
+            else:
+                return vpy
+        if not vpy.exists():
+            self.log("Creating Python .venv for ARM64 lifter & NUP extractor...")
+            rc = self.run_cmd([sys.executable, "-m", "venv", str(PORT_ROOT / ".venv")], PORT_ROOT)
+            if rc != 0:
+                raise RuntimeError("Failed to create Python venv.")
+        if os.name == "nt":
+            pkgs = ["capstone==5.0.9", "lz4", "pyelftools", "zstandard"]
+            self.log("Installing Windows Python dependencies (capstone, lz4, pyelftools, zstandard)...")
+            rc = self.run_cmd([str(vpy), "-m", "pip", "install", "--quiet", "--disable-pip-version-check", *pkgs], PORT_ROOT)
+            if rc != 0:
+                raise RuntimeError("Failed to install Python dependencies in .venv.")
+        else:
+            req = PORT_ROOT / "recomp" / "requirements.txt"
+            rc = self.run_cmd([str(vpip), "install", "--quiet", "-r", str(req)], PORT_ROOT)
+            if rc != 0:
+                raise RuntimeError("Failed to install lifter Python dependencies from recomp/requirements.txt.")
+        return vpy
+
+    def _ensure_win_llvm(self, vpy):
+        if os.name != "nt":
             return
-        self.log("Creating Python .venv for ARM64 lifter (capstone, lz4, pyelftools, zbic, zstandard)...")
-        rc = self.run_cmd([sys.executable, "-m", "venv", str(PORT_ROOT / ".venv")], PORT_ROOT)
+        tc_script = PORT_ROOT / "scripts" / "win" / "toolchain.py"
+        if not tc_script.is_file():
+            return
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("nx_win_tc_inst", tc_script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        tc = mod.discover_toolchain(PORT_ROOT)
+        if tc["ok"]:
+            return
+        missing = tc.get("missing") or []
+        need_msvc = any(("MSVC" in m or "Windows" in m) for m in missing)
+        if need_msvc:
+            raise RuntimeError(mod.format_missing_help(tc))
+        # Only LLVM is missing -> auto-download portable LLVM 23.1.6 using .venv's zstandard!
+        with self.lock:
+            self.message = "Downloading portable LLVM 23.1.6 toolchain..."
+        rc = self.run_cmd([str(vpy), "-u", str(tc_script), "--install-llvm"], PORT_ROOT)
         if rc != 0:
-            raise RuntimeError("Failed to create Python venv. On Ubuntu/Debian install: sudo apt install python3-venv")
-        req = PORT_ROOT / "recomp" / "requirements.txt"
-        rc = self.run_cmd([str(vpip), "install", "--quiet", "-r", str(req)], PORT_ROOT)
-        if rc != 0:
-            raise RuntimeError("Failed to install lifter Python dependencies from recomp/requirements.txt.")
+            raise RuntimeError("Automatic portable LLVM download failed. Check internet connection.")
 
     def _worker(self, source_path, source_mode, force_rebuild, game_language="auto", upscaler="auto"):
         try:
@@ -858,7 +1036,8 @@ class InstallJob:
                                 else:
                                     self.progress = min(22.0, (cur / tot) * 22.0)
                                     self.message = f"Extracting RomFS ({cur:.1f} / {tot:.1f} GB)..."
-                    rc = self.run_cmd([sys.executable, "-I", str(NUP_EXTRACTOR), str(src), "--out", str(dump_dir), "--dlc"], PORT_ROOT, on_ext)
+                    ext_py = str(self._ensure_venv()) if os.name == "nt" else sys.executable
+                    rc = self.run_cmd([ext_py, "-u", str(NUP_EXTRACTOR), str(src), "--out", str(dump_dir), "--dlc"], PORT_ROOT, on_ext)
                     if rc != 0:
                         raise RuntimeError(f"Extraction failed (exit code {rc}). Check log for details.")
                 else:
@@ -899,9 +1078,9 @@ class InstallJob:
             t0 = time.time()
             lift_main = PORT_ROOT / "build" / "lift" / "main" / "module_main.cpp"
             if force_rebuild or not lift_main.exists():
-                self._ensure_venv()
+                vpy = self._ensure_venv()
                 lift_cmd = (
-                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PORT_ROOT / "scripts" / "win" / "lift.ps1")]
+                    [str(vpy), "-u", str(PORT_ROOT / "scripts" / "win" / "lift_win.py")]
                     if os.name == "nt"
                     else ["bash", str(PORT_ROOT / "scripts" / "lift.sh")]
                 )
@@ -924,7 +1103,17 @@ class InstallJob:
                 self.message = "Compiling lifted C++ & linking xc3_boot..."
             t0 = time.time()
             boot_bin = (PORT_ROOT / "build" / "boot-win" / "xc3_boot.exe") if os.name == "nt" else (PORT_ROOT / "build" / "boot" / "xc3_boot")
-            if force_rebuild or not boot_bin.exists():
+            need_relink = False
+            if os.name == "nt" and boot_bin.exists():
+                bt = boot_bin.stat().st_mtime
+                for _lib in ("nxrt.lib", "nxrt_gfx.lib"):
+                    _lp = PORT_ROOT / "build" / "runtime-win" / _lib
+                    if _lp.is_file() and _lp.stat().st_mtime > bt:
+                        need_relink = True
+            if force_rebuild or not boot_bin.exists() or need_relink:
+                if os.name == "nt":
+                    _vpy = self._ensure_venv()
+                    self._ensure_win_llvm(_vpy)
                 total_units = [135]
                 done_units = [0]
                 def on_comp(line):
@@ -938,7 +1127,7 @@ class InstallJob:
                             self.progress = 45.0 + frac * 35.0
                             self.message = f"Compiling lifted modules ({done_units[0]}/{total_units[0]})..."
                 comp_cmd = (
-                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PORT_ROOT / "scripts" / "win" / "compile.ps1")]
+                    [sys.executable, "-u", str(PORT_ROOT / "scripts" / "win" / "compile_win.py")]
                     if os.name == "nt"
                     else ["bash", str(PORT_ROOT / "scripts" / "compile.sh")]
                 )
@@ -949,7 +1138,7 @@ class InstallJob:
                     self.progress = 82.0
                     self.message = "Linking xc3_boot with native DLSS 4 runtime..."
                 link_cmd = (
-                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PORT_ROOT / "scripts" / "win" / "link.ps1")]
+                    [sys.executable, "-u", str(PORT_ROOT / "scripts" / "win" / "link_win.py")]
                     if os.name == "nt"
                     else ["bash", str(PORT_ROOT / "scripts" / "link.sh")]
                 )
@@ -1004,9 +1193,28 @@ class InstallJob:
             update_ini_keys(PORT_ROOT / "run" / "nxrt.ini", nxrt_updates)
             update_ini_keys(PORT_ROOT / "run" / "controls.ini", {"upscale": {"mode": up_mode}})
             self.log(f"Configured upscaler: {normalize_upscaler(upscaler)}")
+            if os.name == "nt":
+                # Windows NVIDIA Vulkan requires whole-pool import (chunk_mb=0, granule_mb=32) to prevent VK_ERROR_DEVICE_LOST
+                update_ini_keys(
+                    PORT_ROOT / "run" / "nxrt.ini",
+                    {"nvn": {"pool_import_granule_mb": "32", "pool_import_chunk_mb": "0"}},
+                )
             if game_language:
                 update_ini_keys(PORT_ROOT / "run" / "controls.ini", {"tweaks": {"language": game_language}})
+                sys_lang = "" if game_language.lower() == "auto" else game_language
+                update_ini_keys(PORT_ROOT / "run" / "nxrt.ini", {"system": {"language": sys_lang}})
                 self.log(f"Configured game language: {game_language}")
+            if os.name == "nt":
+                hw_now = _detect_hardware_once()
+                want_up = normalize_upscaler(upscaler or "auto")
+                if hw_now.get("gpu_vendor") == "nvidia" and hw_now.get("recommended_upscaler") == "dlss" and want_up in ("auto", "dlss"):
+                    up_script = PORT_ROOT / "scripts" / "win" / "upscalers_win.py"
+                    if up_script.is_file():
+                        with self.lock:
+                            self.message = "Setting up NVIDIA Streamline & DLSS 4..."
+                        self.run_cmd([sys.executable, "-u", str(up_script), str(PORT_ROOT)], PORT_ROOT)
+                _save_port_root(PORT_ROOT)
+            extra_selected = set(getattr(self, "extra_mods", []))
             for mod_name in getattr(self, "extra_mods", []):
                 try:
                     r = install_bundled_mod(mod_name, self.log)
@@ -1014,8 +1222,13 @@ class InstallJob:
                         self.log(f"Mod {mod_name} was not installed: {r.get('error')}")
                 except Exception as _mod_err:
                     self.log(f"Mod {mod_name} was not installed: {_mod_err}")
+            # Mark any unselected patch bundled mods as seen so launch won't force-install them;
+            # they remain available to install anytime from the Mods tab.
+            for _bm_name, _bm_meta in BUNDLED_MODS.items():
+                if _bm_meta.get("kind") == "patch" and _bm_name not in extra_selected:
+                    _mark_bundled_seen(_bm_name)
             try:
-                install_bundled_mods(self.log)
+                install_bundled_mods(self.log, only_new=True)
             except Exception as _mod_err:
                 self.log(f"Bundled mod note: {_mod_err}")
             state["steps"]["prepare"] = {
@@ -1037,6 +1250,7 @@ class InstallJob:
                 self.step = "done"
                 self.message = "Installation complete! Ready to play at 4K 60 FPS."
                 self.running = False
+            globals()["_LAST_ACTIVITY"] = time.time()
         except Exception as e:
             self.log(f"ERROR: {e}")
             with self.lock:
@@ -1236,7 +1450,7 @@ UPDATER = Updater()
 
 # ---- Bundled mods generated from the user's own dump ----------------------------------------------------------
 # Mods listed here are offered in the Mods tab and built locally from the user's own dump/romfs/bf3.arh + bf3.ard.
-# Patch-based mods live in run/bundled_mods/<name>/{patch.json,append.bin} inside the AppImage; script-based mods
+# Patch-based mods live in run/bundled_mods/<name>/{patch.json,append.bin} inside the AppImage/ZIP; script-based mods
 # ship a make_mod.py with build(romfs, mod_dir) and is_built(mod_dir).
 BUNDLED_MODS = {
     "Xenoblade 3 - Retraduccion Unburger ES": {
@@ -1263,9 +1477,9 @@ def _bundled_mod_script(name):
 
 
 def _bundled_patch_dir(name):
-    p = BUNDLE_ROOT / "run" / "bundled_mods" / name
-    if (p / "patch.json").is_file() and (p / "append.bin").is_file():
-        return p
+    for base in (BUNDLE_ROOT / "run" / "bundled_mods" / name, PORT_ROOT / "run" / "bundled_mods" / name):
+        if (base / "patch.json").is_file() and (base / "append.bin").is_file():
+            return base
     return None
 
 
@@ -1420,9 +1634,13 @@ def install_bundled_mod(name, log=None):
 
 
 def install_bundled_mods(log=None, only_new=False):
-    """Install patch-based mods shipped with the AppImage, building each bf3.arh from the user's own dump."""
-    src_root = BUNDLE_ROOT / "run" / "bundled_mods"
-    if not src_root.is_dir():
+    """Install patch-based mods shipped with the AppImage/ZIP, building each bf3.arh from the user's own dump."""
+    src_root = None
+    for cand in (BUNDLE_ROOT / "run" / "bundled_mods", PORT_ROOT / "run" / "bundled_mods"):
+        if cand.is_dir():
+            src_root = cand
+            break
+    if not src_root:
         return
     romfs = PORT_ROOT / "dump" / "romfs"
     if not (romfs / "bf3.arh").is_file() or not (romfs / "bf3.ard").is_file():
@@ -1512,16 +1730,8 @@ def refresh_shader_cache():
 
 
 def refresh_runtime_libs():
-    """After an AppImage update: bring the install's prebuilt runtime libraries up to date and relink the game once.
-
-    The installer only stages build/runtime-ngx into a new install, and reuses the linked binary afterwards, so a
-    runtime fix shipped in a newer AppImage would otherwise never reach an existing install."""
-    if os.name == "nt" or BUNDLE_ROOT.resolve() == PORT_ROOT.resolve():
-        return True, ""
-    src_dir = BUNDLE_ROOT / "build" / "runtime-ngx"
-    dst_dir = PORT_ROOT / "build" / "runtime-ngx"
-    link = PORT_ROOT / "scripts" / "link.sh"
-    if not src_dir.is_dir() or not dst_dir.is_dir() or not link.exists():
+    """After an update: bring the install's prebuilt runtime libraries up to date and relink the game once."""
+    if BUNDLE_ROOT.resolve() == PORT_ROOT.resolve():
         return True, ""
 
     def digest(p):
@@ -1531,6 +1741,50 @@ def refresh_runtime_libs():
                 h.update(chunk)
         return h.hexdigest()
 
+    if os.name == "nt":
+        src_dir = BUNDLE_ROOT / "build" / "runtime-win"
+        dst_dir = PORT_ROOT / "build" / "runtime-win"
+        link_py = PORT_ROOT / "scripts" / "win" / "link_win.py"
+        if not src_dir.is_dir() or not dst_dir.is_dir() or not link_py.is_file():
+            return True, ""
+        changed = []
+        for s in sorted(src_dir.glob("nxrt*.lib")):
+            d = dst_dir / s.name
+            if not d.exists() or d.stat().st_size != s.stat().st_size or digest(d) != digest(s):
+                changed.append((s, d))
+        if not changed:
+            return True, ""
+        saved = []
+        for s, d in changed:
+            if d.exists():
+                bak = d.with_name(d.name + ".prev")
+                shutil.copy2(d, bak)
+                saved.append((bak, d))
+            shutil.copy2(s, d)
+        log_path = PORT_ROOT / "run" / "runtime_update.log"
+        with open(log_path, "w", encoding="utf-8") as out:
+            out.write("Updated Windows runtime libraries: " + ", ".join(s.name for s, _ in changed) + "\n")
+            out.flush()
+            rc = subprocess.call(
+                [sys.executable, "-u", str(link_py)],
+                cwd=str(PORT_ROOT),
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                creationflags=_WIN_NO_WINDOW,
+            )
+        if rc != 0:
+            for bak, d in saved:
+                os.replace(bak, d)
+            return False, f"Relinking with updated runtime failed (see {log_path})."
+        for bak, _ in saved:
+            bak.unlink(missing_ok=True)
+        return True, f"Updated {len(changed)} Windows runtime libraries and relinked."
+
+    src_dir = BUNDLE_ROOT / "build" / "runtime-ngx"
+    dst_dir = PORT_ROOT / "build" / "runtime-ngx"
+    link = PORT_ROOT / "scripts" / "link.sh"
+    if not src_dir.is_dir() or not dst_dir.is_dir() or not link.exists():
+        return True, ""
     changed = []
     for s in sorted(src_dir.glob("libnxrt*.a")):
         d = dst_dir / s.name
@@ -1562,23 +1816,75 @@ def refresh_runtime_libs():
         bak.unlink(missing_ok=True)
     return True, f"Updated {len(changed)} runtime libraries and relinked."
 
-
 def create_desktop_shortcut():
     if os.name == "nt":
-        desktop = Path.home() / "Desktop"
-        lnk = desktop / "Xenoblade Chronicles 3.lnk"
-        target_exe = PORT_ROOT / "Xenoblade-Installer.exe"
-        if not target_exe.exists():
+        icon_dst = PORT_ROOT / "run" / "assets" / "installer_icon.ico"
+        if not icon_dst.is_file():
+            for cand_ico in (
+                UI_DIR / "assets" / "installer_icon.ico",
+                BUNDLE_ROOT / "installer" / "ui" / "assets" / "installer_icon.ico",
+                BUNDLE_ROOT / "run" / "assets" / "installer_icon.ico",
+            ):
+                if cand_ico.is_file():
+                    icon_dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(cand_ico, icon_dst)
+                    break
+
+        target_exe = PORT_ROOT / "Xenoblade3-Installer.exe"
+        if not target_exe.is_file():
+            for cand_exe in (BUNDLE_ROOT / "Xenoblade3-Installer.exe", BUNDLE_ROOT / "installer" / "Xenoblade3-Installer.exe"):
+                if cand_exe.is_file():
+                    try:
+                        shutil.copy2(cand_exe, target_exe)
+                    except OSError:
+                        target_exe = cand_exe
+                    break
+        if not target_exe.is_file():
             target_exe = PORT_ROOT / "run" / "jugar.bat"
+
+        lnk_name = "Xenoblade Chronicles 3.lnk"
+        tgt_s = str(target_exe).replace("'", "''")
+        wd_s = str(PORT_ROOT).replace("'", "''")
+        ico_s = str(icon_dst if icon_dst.is_file() else target_exe).replace("'", "''")
+        desc_s = "Xenoblade Chronicles 3".replace("'", "''")
         ps = (
             "$ws = New-Object -ComObject WScript.Shell; "
-            f"$s = $ws.CreateShortcut('{lnk}'); "
-            f"$s.TargetPath = '{target_exe}'; "
-            f"$s.WorkingDirectory = '{PORT_ROOT}'; "
-            "$s.Save()"
+            "$desk = [Environment]::GetFolderPath('Desktop'); "
+            "$prog = [Environment]::GetFolderPath('Programs'); "
+            "$paths = @(); "
+            "foreach ($dir in @($desk, $prog)) { "
+            "  if ($dir -and (Test-Path $dir)) { "
+            f"    $lnk = Join-Path $dir '{lnk_name}'; "
+            "    $s = $ws.CreateShortcut($lnk); "
+            f"    $s.TargetPath = '{tgt_s}'; "
+            f"    $s.WorkingDirectory = '{wd_s}'; "
+            f"    $s.IconLocation = '{ico_s},0'; "
+            f"    $s.Description = '{desc_s}'; "
+            "    $s.Save(); "
+            "    $paths += $lnk; "
+            "  } "
+            "}; "
+            "Write-Output ($paths -join '|')"
         )
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps], creationflags=_WIN_NO_WINDOW)
-        return {"ok": True, "path": str(lnk)}
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_WIN_NO_WINDOW,
+        )
+        created = [p.strip() for p in res.stdout.strip().split("|") if p.strip()]
+        if res.returncode != 0 or not created:
+            return {"ok": False, "error": res.stderr.strip() or "Failed to create Windows shortcuts"}
+        return {
+            "ok": True,
+            "path": created[0],
+            "start_menu_path": created[1] if len(created) > 1 else "",
+            "paths": created,
+        }
+
     apps_dir = Path.home() / ".local" / "share" / "applications"
     apps_dir.mkdir(parents=True, exist_ok=True)
     icon_path = PORT_ROOT / "run" / "assets" / "menu_logo.png"
@@ -1664,10 +1970,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if (_GAME_PROC is not None and _GAME_PROC.poll() is None) or _game_running_elsewhere():
             return self._send_json({"ok": False, "error": "already_running"}, 409)
         if os.name == "nt":
+            boot_exe = PORT_ROOT / "build" / "boot-win" / "xc3_boot.exe"
+            if not boot_exe.is_file():
+                return self._send_json({"ok": False, "error": "xc3_boot.exe not found. Please install the port first."}, 404)
             bat = PORT_ROOT / "run" / "jugar.bat"
-            if not bat.exists():
+            if not bat.is_file():
                 return self._send_json({"ok": False, "error": "run/jugar.bat not found"}, 404)
-            _GAME_PROC = subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(PORT_ROOT / "run"))
+            ok_rt, rt_msg = refresh_runtime_libs()
+            if not ok_rt:
+                return self._send_json({"ok": False, "error": rt_msg}, 500)
+            try:
+                install_bundled_mods(only_new=True)
+            except Exception as e:
+                print(f"bundled mods check skipped: {e}", file=sys.stderr)
+            flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            _GAME_PROC = subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(PORT_ROOT / "run"), creationflags=flags)
             return self._send_json({"ok": True})
         jugar = PORT_ROOT / "run" / "jugar.sh"
         if not jugar.exists():
@@ -1841,7 +2158,7 @@ def main():
                 # Keep alive while an install/update job is actively running or picker is open
                 if JOB.running or UPDATER.downloading:
                     continue
-                if (_CLIENT_SEEN and idle > 12.0) or (not _CLIENT_SEEN and idle > 60.0):
+                if (_CLIENT_SEEN and idle > 180.0) or (not _CLIENT_SEEN and idle > 60.0):
                     srv.shutdown()
                     break
         threading.Thread(target=_watchdog, daemon=True).start()
