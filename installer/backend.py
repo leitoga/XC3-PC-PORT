@@ -1194,10 +1194,14 @@ class InstallJob:
             update_ini_keys(PORT_ROOT / "run" / "controls.ini", {"upscale": {"mode": up_mode}})
             self.log(f"Configured upscaler: {normalize_upscaler(upscaler)}")
             if os.name == "nt":
-                # Windows NVIDIA Vulkan requires whole-pool import (chunk_mb=0, granule_mb=32) to prevent VK_ERROR_DEVICE_LOST
+                # Windows NVIDIA Vulkan requires whole-pool import (chunk_mb=0, granule_mb=32) to prevent VK_ERROR_DEVICE_LOST;
+                # compile_priority=idle + present_mode=mailbox prevent background shader workers and FIFO VSync stalls.
                 update_ini_keys(
                     PORT_ROOT / "run" / "nxrt.ini",
-                    {"nvn": {"pool_import_granule_mb": "32", "pool_import_chunk_mb": "0"}},
+                    {
+                        "nvn": {"pool_import_granule_mb": "32", "pool_import_chunk_mb": "0", "compile_priority": "idle"},
+                        "gfx": {"present_mode": "mailbox"},
+                    },
                 )
             if game_language:
                 update_ini_keys(PORT_ROOT / "run" / "controls.ini", {"tweaks": {"language": game_language}})
