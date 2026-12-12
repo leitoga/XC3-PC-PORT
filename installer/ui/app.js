@@ -62,6 +62,7 @@ const I18N = {
     in_game_menu: "Menú de opciones dentro del juego",
     sec_display: "Pantalla, Idioma, DLSS 4 y FSR 3.1",
     upscaler_lbl: "Reescalador (NVIDIA / AMD / Intel)",
+    perf_lbl: "Perfil de rendimiento",
     dlss_preset_lbl: "Preset del modelo DLSS 4",
     sharpness_lbl: "Nitidez RCAS (FSR / Espacial)",
     game_lang: "Idioma del juego",
@@ -88,6 +89,7 @@ const I18N = {
       desc_game_lang: ["Idioma del juego", "Elige el idioma de textos y menús de Xenoblade Chronicles 3 (Español, Inglés, Japonés, etc.). Se aplica al iniciar el juego."],
       desc_res: ["Resolución de salida", "Resolución final de renderizado del port (4K 3840×2160 recomendada con DLSS 4)."],
       desc_upscaler: ["Reescalador (Auto / DLSS 4 / FSR 3.1)", "Auto elige NVIDIA NGX DLSS 4 en RTX y AMD FidelityFX FSR 3.1 nativo Vulkan en GPU AMD Radeon, Intel Arc o GTX."],
+      desc_perf: ["Perfil de rendimiento", "Auto detecta la GPU: en GPU dedicada deja todo como está (4K); en APU / gráficos integrados (ej. Ryzen 5700G con Vega 8) configura 1080p + FSR 3.1 Balanced, anisotropía 4 y texturas ASTC rápidas. Se puede cambiar luego en Ajustes."],
       desc_dlss_preset: ["Preset DLSS 4", "Controla el modelo Transformer de DLSS 4 (M recomendado para máxima estabilidad temporal)."],
       desc_sharpness: ["Nitidez RCAS", "Ajusta el filtro AMD FidelityFX RCAS de nitidez (25% recomendado para FSR 3.1)."],
       desc_dlss: ["NVIDIA NGX DLSS 4", "Usa el modelo Transformer nativo de DLSS 4 en Linux para máxima nitidez y 60 FPS estables."],
@@ -162,6 +164,7 @@ const I18N = {
     in_game_menu: "In-Game Port Settings Menu",
     sec_display: "Display, Language, DLSS 4 & FSR 3.1",
     upscaler_lbl: "Upscaler (NVIDIA / AMD / Intel)",
+    perf_lbl: "Performance profile",
     dlss_preset_lbl: "DLSS 4 Model Preset",
     sharpness_lbl: "RCAS Sharpness (FSR / Spatial)",
     game_lang: "Game Language",
@@ -186,6 +189,7 @@ const I18N = {
       desc_step_compile: ["Step 3 · Compile & Link", "Compiles lifted modules across all CPU threads and links xc3_boot with Vulkan + NVIDIA NGX DLSS 4."],
       desc_step_prepare: ["Step 4 · Shaders & Assets", "Verifies 23,373 pre-validated SPIR-V shaders, menu assets, and 4K 60 FPS configuration."],
       desc_upscaler: ["Upscaler (Auto / DLSS 4 / FSR 3.1)", "Auto uses NVIDIA NGX DLSS 4 on RTX GPUs and native Vulkan AMD FidelityFX FSR 3.1 on AMD Radeon, Intel Arc, or GTX GPUs."],
+      desc_perf: ["Performance profile", "Auto detects the GPU: on a dedicated GPU everything stays as is (4K); on an APU / integrated graphics (e.g. Ryzen 5700G with Vega 8) it sets 1080p + FSR 3.1 Balanced, anisotropy 4 and fast ASTC textures. Can be changed later in Settings."],
       desc_dlss_preset: ["DLSS 4 Model Preset", "Selects the DLSS 4 Transformer model preset (Preset M recommended for crisp motion)."],
       desc_sharpness: ["RCAS Sharpness", "Controls AMD FidelityFX RCAS sharpening strength (25% recommended for FSR 3.1)."],
       desc_game_lang: ["Game Language", "Choose the in-game text and menu language for Xenoblade Chronicles 3 (Spanish, English, Japanese, etc.). Applies on next launch."],
@@ -448,7 +452,7 @@ document.getElementById("btn-primary").addEventListener("click", async () => {
     const upsc = document.getElementById("sel-upscaler-install").value;
     const extraMods = [];
     if (installModUnburger) extraMods.push("Xenoblade 3 - Retraduccion Unburger ES");
-    const res = await api("/api/install", "POST", { source: src, mode: sourceMode, force: forceRebuild, dest: dst, game_language: glang, upscaler: upsc, extra_mods: extraMods });
+    const res = await api("/api/install", "POST", { source: src, mode: sourceMode, force: forceRebuild, dest: dst, game_language: glang, upscaler: upsc, perf_profile: (document.getElementById("sel-perf-profile")?.value || "auto"), extra_mods: extraMods });
     if (!res.ok) document.getElementById("ftr-tip").textContent = res.message || "Error";
   }
 });
@@ -479,7 +483,7 @@ async function poll() {
     }
 
     const recTag = sys.recommended_upscaler === "fsr3" ? "FSR 3.1" : "DLSS 4";
-    document.getElementById("sys-gpu").textContent = (sys.vram_mb ? `${sys.gpu_name} (${sys.vram_mb} MiB)` : sys.gpu_name) + ` · ${recTag}`;
+    document.getElementById("sys-gpu").textContent = (sys.vram_mb ? `${sys.gpu_name} (${sys.vram_mb} MiB)` : sys.gpu_name) + ` · ${recTag}` + (sys.is_igpu ? " · APU" : "");
     document.getElementById("sys-cpu").textContent = `${sys.cpu_threads} threads · ${sys.ram_gb} GB RAM`;
     document.getElementById("sys-dump").textContent = port.dump_ready ? "OK (ExeFS + RomFS)" : "Missing";
     document.getElementById("sys-bin").textContent = port.binary_ready ? "OK (xc3_boot)" : "Not built yet";
